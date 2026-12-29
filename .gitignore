@@ -1,0 +1,9 @@
+﻿# See .env.example for required values
+.env
+.env.local
+.env*.local
+node_modules
+.next
+.vercel
+.DS_Store
+*.log
