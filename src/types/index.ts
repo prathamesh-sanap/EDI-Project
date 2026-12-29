@@ -1,4 +1,4 @@
-﻿export type Deadline = {
+export type Deadline = {
   id: string;
   user_email: string;
   source: 'gmail' | 'screenshot';

@@ -1,4 +1,4 @@
-﻿import { getServerSession } from 'next-auth';
+import { getServerSession } from 'next-auth';
 import { NextResponse } from 'next/server';
 import { google } from 'googleapis';
 import { authOptions, getAuthedEmail } from '@/lib/auth';

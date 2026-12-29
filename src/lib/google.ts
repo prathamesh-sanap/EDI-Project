@@ -1,4 +1,4 @@
-﻿import { google } from 'googleapis';
+import { google } from 'googleapis';
 import { getSupabaseAdmin } from './supabase';
 
 export async function getGoogleClientForUser(email: string) {
