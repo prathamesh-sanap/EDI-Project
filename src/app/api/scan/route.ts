@@ -9,6 +9,14 @@ import { EXTRACTION_BUDGET_MS, extractDeadlinesFromText } from '@/lib/extract';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
+// Keep the whole scan inside Vercel's 60s limit with margin for Gmail/Supabase calls.
+const SCAN_BUDGET_MS = 48_000;
+const EMAIL_PACING_MS = 800; // process emails one at a time, with a short pause between them
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function decodeBody(data: string | undefined): string {
   if (!data) return '';
   // Gmail uses base64url
@@ -72,18 +80,23 @@ export async function POST() {
     let scanned = 0;
     let added = 0;
     const nowIso = new Date().toISOString();
-    const budgetDeadline = Date.now() + EXTRACTION_BUDGET_MS;
+    const scanDeadline = Date.now() + SCAN_BUDGET_MS;
     const failures: { messageId: string; error: string }[] = [];
     let timedOut = false;
 
-    for (const m of messages) {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
       if (!m.id) continue;
-      // Keep the whole scan safely inside Vercel's 60s function limit.
-      // Remaining emails are left untouched so a later scan can retry them.
-      if (Date.now() > budgetDeadline - 5000) {
+      // Stop before the function times out; emails already saved stay saved,
+      // and the rest are left untouched so the next scan can retry them.
+      if (Date.now() > scanDeadline - 6_000) {
         timedOut = true;
         break;
       }
+      if (i > 0) {
+        await sleep(Math.min(EMAIL_PACING_MS, Math.max(0, scanDeadline - Date.now() - 1_000)));
+      }
+      const emailDeadline = Math.min(scanDeadline, Date.now() + EXTRACTION_BUDGET_MS);
       // dedupe by gmail message id
       const { data: existing } = await supabase
         .from('deadlines')
@@ -109,7 +122,7 @@ export async function POST() {
 
       let extracted: Awaited<ReturnType<typeof extractDeadlinesFromText>> = [];
       try {
-        extracted = await extractDeadlinesFromText({ text: content, nowIso, sourceHint: 'gmail', deadline: budgetDeadline });
+        extracted = await extractDeadlinesFromText({ text: content, nowIso, sourceHint: 'gmail', deadline: emailDeadline });
       } catch (e: any) {
         // Do NOT insert any record or "processed" marker for this email when AI extraction fails,
         // so a later scan can retry it. Report the AI error to the user.

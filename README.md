@@ -81,7 +81,7 @@ Open http://localhost:3000.
 - Scans the **10 most recent unread inbox emails from the last 30 days** (to keep it fast/safe).
 - "Deadline" = anything with a date (due dates, meetings, appointments, etc.), per your choice.
 - Screenshots are processed in memory and **not stored**.
-- On Gemini 429/503 errors, extraction retries up to 3 times with increasing delays, then falls back to `gemini-3.5-flash-lite` if your API key has access. All retries stay within a 40-second budget (under Vercel's 60-second function limit). Emails whose extraction fails are never marked as processed and will be retried on the next scan.
+- Emails are scanned one at a time with a short pause between them. On Gemini 429/503/timeout errors, extraction retries up to 3 times with increasing delays (honouring `Retry-After` / Gemini's `retryDelay`), then falls back to `gemini-3.5-flash-lite` if your API key has access. Each email gets a 24-second slice within a 48-second total scan budget (under Vercel's 60-second limit): successful results are saved as they go, and any remaining emails are left for the next scan. Failed emails are never marked as processed.
 - The Google refresh token is stored in Supabase so scanning can work; keep your service role key private.
 
 ## Important security notes

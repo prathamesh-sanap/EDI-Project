@@ -6,7 +6,17 @@ type GeminiPart =
 
 type AttemptResult =
   | { ok: true; text: string }
-  | { ok: false; status: number; detail: string };
+  | { ok: false; status: number; detail: string; retryDelayMs: number };
+
+const GEMINI_BASE = process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const BACKOFF_MS = [800, 2_000, 4_000]; // 3 retries with increasing delays
+const MAX_ATTEMPT_MS = 10_000;
+const FALLBACK_RESERVE_MS = 6_000;
+export const EXTRACTION_BUDGET_MS = 24_000; // per-email slice; keeps the whole scan under Vercel's 60s limit
+
+// Cached per serverless instance only; never persisted.
+let fallbackAvailability: { key: string; expiresAt: number; available: boolean } | null = null;
 
 const SYSTEM = `You extract deadlines from content. A "deadline" is ANY date or date-time that matters: due dates, submissions, payments, meetings, appointments, interviews, events, expirations, travel, etc.
 Return STRICT JSON only (no markdown) matching this shape:
@@ -17,16 +27,6 @@ Rules:
 - If year is missing, pick the most plausible upcoming year relative to "now".
 - Include every distinct date/deadline you find.
 - If none found, return {"deadlines":[]}.`;
-
-const GEMINI_BASE = process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
-const RETRY_DELAYS_MS = [500, 1500, 3000]; // 3 retries with increasing delays
-const MAX_ATTEMPT_MS = 9_000;
-const RESERVE_FOR_FALLBACK_MS = 9_000;
-export const EXTRACTION_BUDGET_MS = 40_000; // Vercel maxDuration is 60s; keep a safe margin
-
-// Cached per serverless instance only; never persisted.
-let fallbackAvailability: { key: string; expiresAt: number; available: boolean } | null = null;
 
 function getGeminiConfig() {
   const key = process.env.GEMINI_API_KEY;
@@ -48,6 +48,40 @@ function friendlyStatus(status: number, detail: string): string {
   if (status === 404) return 'the Gemini model is not available for this API key';
   if (status === 0) return 'Gemini could not be reached (network timeout)';
   return `Gemini returned an error (${status})`;
+}
+
+function isRetryable(status: number): boolean {
+  // Includes our own client-side abort (504), which Gemini's high latency can trigger.
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 0;
+}
+
+/** Reads Retry-After or Gemini's error.details[].retryDelay (e.g. "2.5s") so we never retry too early. */
+function parseRetryDelayMs(headers: Headers, errText: string): number {
+  const header = headers.get('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+    const until = Date.parse(header);
+    if (!isNaN(until)) return Math.max(0, until - Date.now());
+  }
+  try {
+    const details = JSON.parse(errText)?.error?.details;
+    if (Array.isArray(details)) {
+      for (const d of details) {
+        const raw = d?.retryDelay;
+        if (typeof raw === 'string') {
+          const m = raw.match(/^([\d.]+)\s*(ms|s)?$/i);
+          if (m) {
+            const n = Number(m[1]);
+            if (Number.isFinite(n)) return Math.round(m[2]?.toLowerCase() === 'ms' ? n : n * 1000);
+          }
+        } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+          return Math.round(raw * 1000); // protobuf Duration seconds
+        }
+      }
+    }
+  } catch {}
+  return 0;
 }
 
 async function tryGeminiModel(
@@ -80,7 +114,12 @@ async function tryGeminiModel(
         const parsed = JSON.parse(errText);
         detail = parsed?.error?.message || detail;
       } catch {}
-      return { ok: false, status: res.status, detail };
+      return {
+        ok: false,
+        status: res.status,
+        detail,
+        retryDelayMs: parseRetryDelayMs(res.headers, errText),
+      };
     }
     const data: any = await res.json();
     const text =
@@ -92,6 +131,7 @@ async function tryGeminiModel(
       ok: false,
       status: aborted ? 504 : 0,
       detail: aborted ? 'request timed out' : e?.message || 'network error',
+      retryDelayMs: 0,
     };
   } finally {
     clearTimeout(timer);
@@ -106,10 +146,10 @@ async function isFallbackAvailable(key: string, deadline: number): Promise<boole
   }
   const remaining = deadline - now;
   if (remaining < 1000) {
-    throw new Error('The AI reader ran out of time before it could check the backup model. Please try again.');
+    throw new Error('Ran out of time before checking the backup model.');
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.min(4_000, remaining));
+  const timer = setTimeout(() => controller.abort(), Math.min(3_000, remaining));
   try {
     const url = `${GEMINI_BASE}/models/${FALLBACK_MODEL}?key=${encodeURIComponent(key)}`;
     const res = await fetch(url, { signal: controller.signal });
@@ -132,28 +172,45 @@ async function isFallbackAvailable(key: string, deadline: number): Promise<boole
 
 async function callGemini(parts: GeminiPart[], deadline: number): Promise<string> {
   const { key, model: primaryModel } = getGeminiConfig();
-  let last: AttemptResult = { ok: false, status: 0, detail: 'no attempt' };
+  const primaryCutoff = deadline - FALLBACK_RESERVE_MS;
+  let last: AttemptResult = { ok: false, status: 0, detail: 'no attempt', retryDelayMs: 0 };
   let retries = 0;
 
-  // Initial attempt + up to 3 retries on 429/503, with increasing delays.
-  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    const reserve = attempt === RETRY_DELAYS_MS.length ? 0 : RESERVE_FOR_FALLBACK_MS;
-    const remaining = deadline - Date.now() - reserve;
-    if (remaining < 1000) break;
+  // Initial attempt + up to 3 retries for 429/503/504/timeouts, honouring Gemini's retry delay.
+  for (let attempt = 0; attempt <= BACKOFF_MS.length; attempt++) {
+    const remainingPrimary = primaryCutoff - Date.now();
+    if (remainingPrimary < 1000) break;
 
-    const result = await tryGeminiModel(key, primaryModel, parts, Math.min(MAX_ATTEMPT_MS, remaining));
+    const result = await tryGeminiModel(key, primaryModel, parts, Math.min(MAX_ATTEMPT_MS, remainingPrimary));
     if (result.ok) return result.text;
     last = result;
-    console.warn(`Gemini ${primaryModel} attempt ${attempt + 1} failed (${result.status}): ${result.detail}`);
+    console.warn(
+      `Gemini ${primaryModel} attempt ${attempt + 1} failed (${result.status}): ${result.detail}` +
+        (result.retryDelayMs ? ` [retryDelay=${result.retryDelayMs}ms]` : '')
+    );
 
-    const retryable = result.status === 429 || result.status === 503;
-    if (!retryable && result.status !== 404) break; // other errors won't improve on retry
-    if (attempt === RETRY_DELAYS_MS.length) break;
+    if (!isRetryable(result.status) && result.status !== 404) break;
+    if (attempt === BACKOFF_MS.length) break;
 
-    const delay = Math.min(RETRY_DELAYS_MS[attempt], Math.max(0, deadline - Date.now() - RESERVE_FOR_FALLBACK_MS));
-    if (delay <= 0) break;
+    // Never retry sooner than Gemini asked, and keep our own increasing backoff.
+    const delay = Math.max(BACKOFF_MS[attempt], result.retryDelayMs);
+    if (Date.now() + delay > primaryCutoff) {
+      console.warn(`Gemini asked for ${delay}ms; not enough time to retry within this scan slice`);
+      break;
+    }
     retries = attempt + 1;
     await sleep(delay);
+  }
+
+  // Auth / bad-request errors won't be fixed by a different model.
+  if (
+    last.status === 401 ||
+    last.status === 403 ||
+    (last.status === 400 && /api key not valid/i.test(last.detail))
+  ) {
+    throw new Error(
+      `The AI reader couldn't finish (${friendlyStatus(last.status, last.detail)}). Please check the Gemini API key in Vercel.`
+    );
   }
 
   // Fallback to gemini-3.5-flash-lite, but only if this API key can actually use it.
@@ -185,7 +242,12 @@ async function callGemini(parts: GeminiPart[], deadline: number): Promise<string
     return fallback.text;
   }
 
-  console.error('Fallback model failed', { model: FALLBACK_MODEL, status: fallback.status, detail: fallback.detail });
+  console.error('Fallback model failed', {
+    model: FALLBACK_MODEL,
+    status: fallback.status,
+    detail: fallback.detail,
+    retryDelayMs: fallback.retryDelayMs,
+  });
   throw new Error(
     `The AI reader couldn't finish after ${retries} retry(s) and the backup model (${friendlyStatus(fallback.status, fallback.detail)}). Please try again in a minute.`
   );

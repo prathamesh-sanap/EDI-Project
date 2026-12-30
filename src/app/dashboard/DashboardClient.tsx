@@ -63,11 +63,10 @@ export default function DashboardClient({ email, name }: { email: string; name: 
       const data = await res.json().catch(() => ({}));
       await load();
       if (!res.ok || data.ok === false || data.error) {
-        const base = data.error || `Scan failed (${res.status})`;
-        setScanStatus({
-          kind: 'error',
-          msg: data.added ? `${base} (${data.added} deadline(s) were still found)` : base,
-        });
+        const parts = [data.error || `Scan failed (${res.status})`];
+        if (data.added) parts.push(`Saved ${data.added} deadline(s) from the emails that succeeded.`);
+        if (data.timedOut) parts.push('Remaining unread emails were left for your next scan.');
+        setScanStatus({ kind: 'error', msg: parts.join(' ') });
         return;
       }
       setScanStatus({ kind: 'ok', msg: `Scanned ${data.scanned} new email(s) and found ${data.added} deadline(s).` });
