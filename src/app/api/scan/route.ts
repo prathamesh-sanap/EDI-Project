@@ -72,6 +72,7 @@ export async function POST() {
     let scanned = 0;
     let added = 0;
     const nowIso = new Date().toISOString();
+    const failures: { messageId: string; error: string }[] = [];
 
     for (const m of messages) {
       if (!m.id) continue;
@@ -101,8 +102,12 @@ export async function POST() {
       let extracted: Awaited<ReturnType<typeof extractDeadlinesFromText>> = [];
       try {
         extracted = await extractDeadlinesFromText({ text: content, nowIso, sourceHint: 'gmail' });
-      } catch (e) {
+      } catch (e: any) {
+        // Do NOT insert any record or "processed" marker for this email when AI extraction fails,
+        // so a later scan can retry it. Report the AI error to the user.
+        const errMsg = e?.message || 'Unknown AI extraction error';
         console.error('Extract failed for message', m.id, e);
+        failures.push({ messageId: m.id, error: errMsg });
         continue;
       }
 
@@ -121,6 +126,14 @@ export async function POST() {
         });
         if (!insErr) added++;
       }
+    }
+
+    if (failures.length > 0) {
+      const summary = `AI extraction failed for ${failures.length} email(s): ${failures[0].error}`;
+      return NextResponse.json(
+        { ok: false, error: summary, scanned, added, failures },
+        { status: added === 0 ? 502 : 200 }
+      );
     }
 
     return NextResponse.json({ ok: true, scanned, added });

@@ -60,10 +60,17 @@ export default function DashboardClient({ email, name }: { email: string; name: 
     setScanStatus({ kind: 'loading', msg: 'Checking your recent unread emails...' });
     try {
       const res = await fetch('/api/scan', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Scan failed');
-      setScanStatus({ kind: 'ok', msg: `Scanned ${data.scanned} new email(s) and found ${data.added} deadline(s).` });
+      const data = await res.json().catch(() => ({}));
       await load();
+      if (!res.ok || data.ok === false || data.error) {
+        const base = data.error || `Scan failed (${res.status})`;
+        setScanStatus({
+          kind: 'error',
+          msg: data.added ? `${base} (${data.added} deadline(s) were still found)` : base,
+        });
+        return;
+      }
+      setScanStatus({ kind: 'ok', msg: `Scanned ${data.scanned} new email(s) and found ${data.added} deadline(s).` });
     } catch (e: any) {
       setScanStatus({ kind: 'error', msg: e.message || 'Scan failed' });
     }

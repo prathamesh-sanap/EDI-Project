@@ -17,7 +17,7 @@ Rules:
 function getGeminiConfig() {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('Missing GEMINI_API_KEY');
-  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
   return { key, model };
 }
 
@@ -67,7 +67,12 @@ async function callGemini(parts: GeminiPart[]): Promise<string> {
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Gemini request failed (${res.status}): ${errText.slice(0, 300)}`);
+    let detail = errText.slice(0, 300);
+    try {
+      const parsed = JSON.parse(errText);
+      detail = parsed?.error?.message || detail;
+    } catch {}
+    throw new Error(`Gemini (${model}) failed (${res.status}): ${detail}`);
   }
   const data: any = await res.json();
   const text =

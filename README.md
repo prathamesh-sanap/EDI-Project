@@ -4,7 +4,7 @@ A simple web app that finds deadlines in your Gmail (or from a Gmail screenshot)
 
 ## What it does
 - **Sign in with Google** (anyone can sign in).
-- **Scan recent unread Gmail** for anything with a date (deadlines, meetings, appointments, etc.). Results go to a review list � nothing is added automatically.
+- **Scan recent unread Gmail** for anything with a date (deadlines, meetings, appointments, etc.). Results go to a review list - nothing is added automatically.
 - **Upload a Gmail screenshot** to extract deadlines from the image. The screenshot is **not saved** after reading.
 - **Review & approve**: edit, dismiss, or add a deadline to your **main Google Calendar**.
 - Avoids duplicates (the same Gmail message won't be imported twice).
@@ -35,7 +35,11 @@ A simple web app that finds deadlines in your Gmail (or from a Gmail screenshot)
    - Vercel: `https://YOUR-VERCEL-DOMAIN/api/auth/callback/google`
 6. Copy the **Client ID** and **Client Secret**.
 
-### 3. Gemini (smart reader)\n- Create a Gemini API key (Google AI Studio) and use it as GEMINI_API_KEY.\n- The model defaults to gemini-2.0-flash (can be changed via GEMINI_MODEL).\n\n### 4. Environment variables
+### 3. Gemini (smart reader)
+- Create a Gemini API key (Google AI Studio) and use it as `GEMINI_API_KEY`.
+- The model defaults to `gemini-3.8-flash` (can be changed via `GEMINI_MODEL`).
+
+### 4. Environment variables
 Copy `.env.example` to `.env.local` and fill in values:
 
 ```bash
@@ -46,7 +50,8 @@ GOOGLE_CLIENT_SECRET=...
 NEXT_PUBLIC_SUPABASE_URL=...
 NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 SUPABASE_SERVICE_ROLE_KEY=...
-GEMINI_API_KEY=...\nGEMINI_MODEL=gemini-2.0-flash
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 > Never commit real secrets. `.env.local` is ignored by git.
@@ -78,4 +83,8 @@ Open http://localhost:3000.
 - Screenshots are processed in memory and **not stored**.
 - The Google refresh token is stored in Supabase so scanning can work; keep your service role key private.
 
-## Important security notes\n- Never commit real secrets. .env.local is ignored by git.\n- Tokens/keys shared in chat should be revoked/rotated after setup.\n
+## Important security notes
+- Never commit real secrets. `.env.local` is ignored by git.
+- Tokens/keys shared in chat should be revoked/rotated after setup.
+
+See `/privacy` for the published privacy policy.
