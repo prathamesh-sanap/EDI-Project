@@ -1,5 +1,6 @@
 import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
+import Link from 'next/link';
 import { authOptions } from '@/lib/auth';
 import { SignInCard } from '@/components/SignInCard';
 
@@ -45,7 +46,8 @@ export default async function HomePage() {
       </div>
 
       <p className="footer-note">
-        You control what gets added. We only scan recent unread inbox messages when you ask, and uploaded screenshots are not saved.
+        You control what gets added. We only scan recent unread inbox messages when you ask, and uploaded screenshots are not saved.{' '}
+        <Link href="/privacy">Privacy Policy</Link>
       </p>
     </main>
   );
