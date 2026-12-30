@@ -2,7 +2,7 @@ import { getServerSession } from 'next-auth';
 import { NextResponse } from 'next/server';
 import { authOptions, getAuthedEmail } from '@/lib/auth';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { extractDeadlinesFromImage } from '@/lib/extract';
+import { EXTRACTION_BUDGET_MS, extractDeadlinesFromImage } from '@/lib/extract';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -31,7 +31,11 @@ export async function POST(req: Request) {
     const dataUrl = `data:${file.type};base64,${base64}`;
 
     const nowIso = new Date().toISOString();
-    const extracted = await extractDeadlinesFromImage({ imageDataUrl: dataUrl, nowIso });
+    const extracted = await extractDeadlinesFromImage({
+      imageDataUrl: dataUrl,
+      nowIso,
+      deadline: Date.now() + EXTRACTION_BUDGET_MS,
+    });
 
     // We intentionally do NOT store the screenshot. Only extracted data is saved.
     const supabase = getSupabaseAdmin();

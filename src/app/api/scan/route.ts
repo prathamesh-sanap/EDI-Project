@@ -4,7 +4,7 @@ import { google } from 'googleapis';
 import { authOptions, getAuthedEmail } from '@/lib/auth';
 import { getGoogleClientForUser, gmailLink } from '@/lib/google';
 import { getSupabaseAdmin } from '@/lib/supabase';
-import { extractDeadlinesFromText } from '@/lib/extract';
+import { EXTRACTION_BUDGET_MS, extractDeadlinesFromText } from '@/lib/extract';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -72,10 +72,18 @@ export async function POST() {
     let scanned = 0;
     let added = 0;
     const nowIso = new Date().toISOString();
+    const budgetDeadline = Date.now() + EXTRACTION_BUDGET_MS;
     const failures: { messageId: string; error: string }[] = [];
+    let timedOut = false;
 
     for (const m of messages) {
       if (!m.id) continue;
+      // Keep the whole scan safely inside Vercel's 60s function limit.
+      // Remaining emails are left untouched so a later scan can retry them.
+      if (Date.now() > budgetDeadline - 5000) {
+        timedOut = true;
+        break;
+      }
       // dedupe by gmail message id
       const { data: existing } = await supabase
         .from('deadlines')
@@ -101,7 +109,7 @@ export async function POST() {
 
       let extracted: Awaited<ReturnType<typeof extractDeadlinesFromText>> = [];
       try {
-        extracted = await extractDeadlinesFromText({ text: content, nowIso, sourceHint: 'gmail' });
+        extracted = await extractDeadlinesFromText({ text: content, nowIso, sourceHint: 'gmail', deadline: budgetDeadline });
       } catch (e: any) {
         // Do NOT insert any record or "processed" marker for this email when AI extraction fails,
         // so a later scan can retry it. Report the AI error to the user.
@@ -128,10 +136,17 @@ export async function POST() {
       }
     }
 
+    if (timedOut) {
+      failures.push({
+        messageId: 'scan-time-budget',
+        error: 'Scan paused to stay within the server time limit. Remaining unread emails were not marked as processed and will be retried next time.',
+      });
+    }
+
     if (failures.length > 0) {
-      const summary = `AI extraction failed for ${failures.length} email(s): ${failures[0].error}`;
+      const summary = `We couldn't read ${failures.length} email(s): ${failures[0].error}`;
       return NextResponse.json(
-        { ok: false, error: summary, scanned, added, failures },
+        { ok: false, error: summary, scanned, added, failures, timedOut },
         { status: added === 0 ? 502 : 200 }
       );
     }
